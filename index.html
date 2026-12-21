@@ -30,6 +30,8 @@
 
   <main class="welcome">
     <div class="welcome-content">
+      <a class="ask-jump" id="ask-jump" href="#ask-enna" hidden><span aria-hidden="true">&#128172;</span> Ask Enna: what can I cook today?</a>
+      
       <div class="welcome-copy">
         <span class="eyebrow">
           <span class="eyebrow-dot"></span>
@@ -53,6 +55,23 @@
           Everyday ingredients. Delicious possibilities.
         </div>
 
+        <section class="ask-enna" id="ask-enna" aria-label="Ask Enna, the recipe helper" hidden>
+          <div class="ask-head">
+            <span class="ask-avatar" aria-hidden="true">&#2951;</span>
+            <div>
+              <h2 class="ask-title">Ask Enna</h2>
+              <p class="ask-sub">Tell me what you have and how long you've got.</p>
+            </div>
+          </div>
+          <div class="ask-log" role="log" aria-live="polite" aria-label="Conversation with Enna"></div>
+          <div class="ask-chips" aria-label="Quick replies"></div>
+          <form class="ask-form" autocomplete="off">
+            <label class="ask-label" for="ask-input">Type your message to Enna</label>
+            <input id="ask-input" class="ask-input" type="text" maxlength="200" placeholder="e.g. thakkali, vengayam, arisi, 20 minutes">
+            <button type="submit" class="ask-send">Send</button>
+          </form>
+          <p class="ask-foot">Enna suggests from the recipes on this site. It is a guided helper, not a live AI. What you type stays on your device.</p>
+        </section>
         <div class="mode-picker" id="mode-picker">
           <p class="mode-q">What do you want today?</p>
           <div class="mode-cards">
@@ -371,6 +390,8 @@
   </footer>
 
   <script src="/enna.js" defer></script>
+  <script src="/chat_data.js" defer></script>
+  <script src="/chat.js" defer></script>
   <script src="script.js"></script>
 </body>
 </html>
