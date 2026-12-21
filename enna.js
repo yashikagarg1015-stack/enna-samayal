@@ -645,7 +645,7 @@
     document.querySelectorAll("[data-cook]").forEach(button => {
       button.addEventListener("click", () => {
         const steps = Array.prototype.map.call(
-          document.querySelectorAll(".method-list li"), li => li.textContent);
+          document.querySelectorAll(".method-list li"), li => li.dataset.step || li.textContent);
         const ings = Array.prototype.map.call(
           document.querySelectorAll(".ingredients-list li"), li => li.textContent);
         const heading = document.querySelector("h1");
@@ -667,3 +667,6 @@
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init);
   else init();
 })();
+
+/* load step cards on recipe pages */
+(function(){ if (document.querySelector(".method-list")) { var s=document.createElement("script"); s.src="/steps.js"; s.defer=true; document.head.appendChild(s); } })();
