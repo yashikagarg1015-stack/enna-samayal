@@ -248,7 +248,11 @@
       var ready = list.filter(function (x) { return x.missing.length === 0; }).sort(byScore);
       var almost = list.filter(function (x) { return x.missing.length === 1 && x.matched.length >= 1; }).sort(byScore);
       var close = list.filter(function (x) { return x.missing.length === 2 && x.matched.length >= 1; }).sort(byScore);
-      return ready.concat(almost, close);
+      var isSide = function (x) { return x.d.meal.indexOf("side") >= 0 || x.d.meal.indexOf("morning") >= 0; };
+      var ordered = ready.concat(almost, close);
+      if (state.meal) return ordered;
+      // chutneys, raita and other sides go after the proper dishes
+      return ordered.filter(function (x) { return !isSide(x); }).concat(ordered.filter(isSide));
     }
     // no ingredients yet: quicker dishes first, shuffled within the same time
     var side = function (x) { return x.d.meal.indexOf("side") >= 0 ? 1000 : 0; };
