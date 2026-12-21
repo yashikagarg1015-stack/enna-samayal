@@ -477,7 +477,25 @@
   function showBatch(intro, opts) {
     opts = opts || {};
     var mode = (!opts.browse && realIngredients().length) ? "ingredients" : "browse";
-    var batch = state.order.slice(state.cursor, state.cursor + BATCH);
+    var batch;
+    var tierOf = function (e) { return Math.min(e.missing.length, 2); };
+    if (mode === "ingredients" && state.order[state.cursor]) {
+      var t0 = tierOf(state.order[state.cursor]);
+      batch = [];
+      for (var bi = state.cursor; bi < state.order.length && batch.length < BATCH; bi++) {
+        if (tierOf(state.order[bi]) !== t0) break;
+        batch.push(state.order[bi]);
+      }
+      var tierText = ["You can cook these right now:", "You're one ingredient away from these:",
+        "With a couple more ingredients you could make these:"][t0];
+      var prefix = (intro || "").replace(/\s*(You can cook these right now:|You're one ingredient away from these:|With a couple more ingredients you could make these:|Here are a few more:|Here are some ideas:)\s*$/, "").trim();
+      var sameAsLast = state.cursor > 0 && state.lastTier === t0;
+      intro = (prefix ? prefix + " " : "") + (sameAsLast ? "A few more:" : tierText);
+      state.lastTier = t0;
+    } else {
+      batch = state.order.slice(state.cursor, state.cursor + BATCH);
+      state.lastTier = null;
+    }
     state.cursor += batch.length;
     var hasMore = state.cursor < state.order.length;
     botSay(function (bubble) {
@@ -581,6 +599,14 @@
       return showBatch("If you like " + ld.n + ", these use similar ingredients:", { plain: true, browse: true });
     }
 
+    if (/^\s*(another|show me another|different)( idea| one)?\s*$/i.test(raw)) {
+      var nd = anotherIdea();
+      ideaShown = nd;
+      state.order = [{ d: nd, matched: [], missing: [] }];
+      state.cursor = 0;
+      return showBatch("How about this one?", { browse: true, plain: true });
+    }
+
     // a dish named directly, e.g. "how do I make sambar"
     var named = matchDishes(p.raw, p.blanked);
     var asksHow = /\b(how|recipe|make|cook|prepare)\b/.test(p.raw);
@@ -672,10 +698,39 @@
     });
   }
 
+  // ---------- today's idea ----------
+  var visits = 0;
+  try { visits = parseInt(localStorage.getItem("enna_visits") || "0", 10) || 0; localStorage.setItem("enna_visits", String(visits + 1)); } catch (e) {}
+  function ideaPool() {
+    var hr = new Date().getHours();
+    var pool = DATA.dishes.filter(function (d) { return d.meal.indexOf("side") < 0 && d.meal.indexOf("snack") < 0; });
+    var slot = hr < 11 ? "breakfast" : "main";
+    var sub = pool.filter(function (d) { return slot === "breakfast" ? d.meal.indexOf("breakfast") >= 0 : (d.meal.indexOf("breakfast") < 0 && d.meal.indexOf("morning") < 0); });
+    return { list: sub.length ? sub : pool, slot: slot };
+  }
+  var ideaShown = null;
+  function todaysIdea() {
+    var ip = ideaPool();
+    var now = new Date();
+    var dayNum = Math.floor((now.getTime() - now.getTimezoneOffset() * 60000) / 86400000);
+    return { d: ip.list[(dayNum * 37) % ip.list.length], slot: ip.slot };
+  }
+  function anotherIdea() {
+    var ip = ideaPool();
+    var opts = ip.list.filter(function (d) { return !ideaShown || d !== ideaShown; });
+    return opts[Math.floor(Math.random() * opts.length)];
+  }
+
   root.hidden = false;
   var first = botRow();
-  first.bubble.appendChild(el("p", "", "Vanakkam! \ud83d\udc4b I'm Enna. Tell me what you have in your kitchen or what you're planning today. I'll ask who it's for and which style you like, then suggest dishes."));
+  first.bubble.appendChild(el("p", "", (visits > 0 ? "Welcome back! \ud83d\udc4b " : "Vanakkam! \ud83d\udc4b ") + "I'm Enna. Tell me what you have in your kitchen or what you're planning today. I'll ask who it's for and which style you like, then suggest dishes."));
   first.bubble.appendChild(el("p", "ask-sum", "Try: \"I have tomato, onion and rice\" or \"party food\""));
+  var idea = todaysIdea();
+  ideaShown = idea.d;
+  first.bubble.appendChild(el("p", "ask-sum", "Today's idea (" + (idea.slot === "breakfast" ? "breakfast" : "lunch or dinner") + "):"));
+  var ideaCards = el("div", "ask-cards");
+  ideaCards.appendChild(dishCard({ d: idea.d, matched: [], missing: [] }, "browse"));
+  first.bubble.appendChild(ideaCards);
   log.appendChild(first.row);
-  setChips(START_CHIPS);
+  setChips(["Another idea"].concat(START_CHIPS));
 })();
