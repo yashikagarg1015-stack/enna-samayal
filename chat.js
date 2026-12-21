@@ -15,6 +15,35 @@
   var chipsBox = root.querySelector(".ask-chips");
   if (!log || !form || !input || !chipsBox) return;
 
+  var closeBtn = root.querySelector(".ask-close");
+  var isOpen = false;
+
+  // Once someone starts chatting, the chat fills the screen (phones) so
+  // nothing else on the page pulls them away. The X button goes back.
+  function openChat() {
+    if (isOpen) return;
+    isOpen = true;
+    root.classList.add("ask-open");
+    if (closeBtn) closeBtn.hidden = false;
+    if (window.matchMedia("(max-width: 860px)").matches) document.body.classList.add("ask-lock");
+    else root.scrollIntoView({ behavior: "smooth", block: "start" });
+    scrollDownSoon();
+  }
+
+  function closeChat() {
+    if (!isOpen) return;
+    isOpen = false;
+    root.classList.remove("ask-open");
+    document.body.classList.remove("ask-lock");
+    if (closeBtn) closeBtn.hidden = true;
+    root.scrollIntoView({ block: "start" });
+  }
+
+  function scrollDownSoon() { setTimeout(function () { log.scrollTop = log.scrollHeight; }, 60); }
+
+  if (closeBtn) closeBtn.addEventListener("click", closeChat);
+  document.addEventListener("keydown", function (ev) { if (ev.key === "Escape") closeChat(); });
+
   var STAPLES = { oil: 1, salt: 1 };
   var BATCH = 3;
 
@@ -119,6 +148,8 @@
     if (/^\s*(help|what can you do|how does this work|how do i use( this)?)[\s?!.]*$/.test(text)) out.help = true;
     if (/^\s*(hi|hello|hey|hai|vanakkam|namaste|good (morning|afternoon|evening))\b[\s!.,]*$/.test(text)) out.greet = true;
     if (/\b(thanks|thank you|nandri|thx)\b/.test(text)) out.thanks = true;
+    if (/\b(skip|just show|show me (the )?dishes|show dishes|no preference|doesn'?t matter|don'?t mind)\b/.test(text)) out.skipAsk = true;
+    if (/\b(any style|any cuisine|any region|all styles|whatever style|any food)\b/.test(text)) out.anyStyle = true;
     if (/\b(any time|no time limit|remove (the )?(time|limit)|take your time|no rush)\b/.test(text)) out.clearTime = true;
 
     // time
@@ -175,7 +206,8 @@
   // ---------- state ----------
   function freshState() {
     return { have: [], avoid: [], maxMin: null, diet: null, party: false, meal: null,
-      area: null, people: null, order: [], cursor: 0 };
+      area: null, people: null, order: [], cursor: 0,
+      pending: null, askedPeople: false, askedCount: false, askedStyle: false };
   }
   var state = freshState();
 
@@ -247,7 +279,67 @@
       if (list.length) notes.push("No " + m + " dishes matched, so here are other ideas.");
       else state.meal = m;
     }
+    if (!list.length && state.area) {
+      var a = state.area;
+      state.area = null;
+      list = recommend();
+      if (list.length) notes.push("No " + (a === "tn" ? "Tamil Nadu" : a) + " dishes matched, so here are other styles.");
+      else state.area = a;
+    }
     return { list: list, notes: notes };
+  }
+
+  // ---------- questions Enna asks before suggesting ----------
+  function styleMixed(list) {
+    var seen = {};
+    list.slice(0, 10).forEach(function (e) { seen[e.d.g] = 1; });
+    return Object.keys(seen).length >= 2;
+  }
+
+  function styleChips(list) {
+    var seen = { tn: false, "South India": false, "North India": false, "West India": false, "East India": false };
+    list.slice(0, 14).forEach(function (e) {
+      if (e.d.r === "Tamil Nadu") seen.tn = true;
+      if (seen.hasOwnProperty(e.d.g)) seen[e.d.g] = true;
+    });
+    var c = [];
+    if (seen.tn) c.push("Tamil Nadu");
+    if (seen["South India"]) c.push("South Indian");
+    if (seen["North India"]) c.push("North Indian");
+    if (seen["West India"]) c.push("Gujarati / Maharashtrian");
+    if (seen["East India"]) c.push("Bengali / East Indian");
+    c.push("Any style");
+    return c;
+  }
+
+  function nextQuestion(list) {
+    if (!state.askedPeople && !state.people && !state.party) return "people";
+    if (state.party && !state.people && !state.askedCount) return "count";
+    if (!state.askedStyle && !state.area && styleMixed(list)) return "style";
+    return null;
+  }
+
+  function askQuestion(kind, list) {
+    state.pending = kind;
+    var text, chips;
+    if (kind === "people") {
+      state.askedPeople = true;
+      text = "Who are you cooking for today? Just you, a couple, family, or a party?";
+      chips = ["Just me", "Two of us", "Family of 4", "Party for 10", "Just show dishes"];
+    } else if (kind === "count") {
+      state.askedCount = true;
+      text = "Nice, a party! Roughly how many people are you cooking for?";
+      chips = ["Party for 10", "Party for 20", "Party for 30", "Just show dishes"];
+    } else {
+      state.askedStyle = true;
+      text = "I can cook up a few different styles with that. Which Indian food style are you in the mood for?";
+      chips = styleChips(list).concat(["Just show dishes"]);
+    }
+    var sum = summary();
+    botSay(function (bubble) {
+      if (sum) para(bubble, "Got it: " + sum, "ask-sum");
+      para(bubble, text);
+    }, function () { setChips(chips); });
   }
 
   function shuffle(a) {
@@ -454,8 +546,16 @@
   function handle(raw) {
     raw = String(raw || "").trim();
     if (!raw) return;
+    openChat();
     userSay(raw);
     var p = parse(raw);
+    var wasPending = state.pending;
+    state.pending = null;
+    if (wasPending) {
+      p.surprise = false;
+      if (!p.add.length) p.cumulative = true;
+      if (/\bany\b/.test(p.raw)) p.anyStyle = true;
+    }
 
     if (p.reset) {
       state = freshState();
@@ -505,11 +605,16 @@
 
     // a new ingredient list or a new topic starts a fresh search (vegetarian stays on)
     if ((p.add.length || p.topic) && !p.cumulative) {
+      var keepPeople = state.people;
       state = freshState();
+      if (keepPeople && !p.party && !p.people) { state.people = keepPeople; state.askedPeople = true; }
     }
     if (p.add.some(function (k) { return k === "chicken" || k === "fish" || k === "egg"; }) && p.diet !== "veg") state.diet = null;
 
     var changed = applyParsed(p);
+    if (p.skipAsk) { state.askedPeople = state.askedCount = state.askedStyle = true; changed = true; }
+    if (p.anyStyle) { state.askedStyle = true; changed = true; }
+    if (wasPending && !changed) changed = true;
 
     if (p.surprise && !p.add.length) {
       var pool = recommendRelaxed().list;
@@ -532,6 +637,8 @@
         "Try fewer filters or another ingredient.",
         ["Start over", "Surprise me"]);
     }
+    var q = nextQuestion(state.order);
+    if (q) return askQuestion(q, state.order);
     var real = realIngredients().length;
     var first = state.order[0];
     var intro = !real ? "Here are some ideas:" :
@@ -563,8 +670,8 @@
 
   root.hidden = false;
   var first = botRow();
-  first.bubble.appendChild(el("p", "", "Vanakkam! \ud83d\udc4b I'm Enna. Tell me what's in your kitchen and how much time you have, and I'll suggest what to cook."));
-  first.bubble.appendChild(el("p", "ask-sum", "Try: \"tomato, onion, rice, 20 minutes\""));
+  first.bubble.appendChild(el("p", "", "Vanakkam! \ud83d\udc4b I'm Enna. Tell me what you have in your kitchen or what you're planning today. I'll ask who it's for and which style you like, then suggest dishes."));
+  first.bubble.appendChild(el("p", "ask-sum", "Try: \"I have tomato, onion and rice\" or \"party food\""));
   log.appendChild(first.row);
   setChips(START_CHIPS);
 })();
