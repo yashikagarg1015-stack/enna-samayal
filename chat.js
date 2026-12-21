@@ -407,7 +407,7 @@
     a.href = "/recipes/" + d.s + ".html";
 
     var img = document.createElement("img");
-    img.src = "/images/thumbs/" + d.s + ".png";
+    img.src = "/images/" + d.s + ".png";
     img.alt = "";
     img.width = 84; img.height = 63;
     img.loading = "lazy";
