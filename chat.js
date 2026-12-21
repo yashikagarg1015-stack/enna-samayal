@@ -1,0 +1,570 @@
+/* Enna Samayal: "Ask Enna" chat helper.
+   A guided recipe helper that runs entirely in the browser.
+   It reads what you type (ingredients, time, diet, party food) and suggests
+   dishes from the recipes on this site. Nothing you type is sent anywhere. */
+(function () {
+  "use strict";
+
+  var DATA = window.ENNA_CHAT;
+  var root = document.getElementById("ask-enna");
+  if (!DATA || !root) return;
+
+  var log = root.querySelector(".ask-log");
+  var form = root.querySelector(".ask-form");
+  var input = root.querySelector(".ask-input");
+  var chipsBox = root.querySelector(".ask-chips");
+  if (!log || !form || !input || !chipsBox) return;
+
+  var STAPLES = { oil: 1, salt: 1 };
+  var BATCH = 3;
+
+  // ---------- ingredient words ----------
+  function esc(s) { return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); }
+
+  var phrases = [];
+  Object.keys(DATA.aliases).forEach(function (key) {
+    DATA.aliases[key].forEach(function (w) { phrases.push({ key: key, word: w }); });
+  });
+  phrases.sort(function (a, b) { return b.word.length - a.word.length; });
+  phrases.forEach(function (p) {
+    p.re = new RegExp("(^|[^a-z])" + esc(p.word) + "(?=[^a-z]|$)", "g");
+  });
+
+  // common spellings of dish names
+  var SPELLINGS = [
+    [/\bidlis?\b|\bidlies\b|\bidly\b|\bidlli\b/g, "idli"], [/\bdosai\b|\bdosas\b|\bdhosa\b/g, "dosa"],
+    [/\bsambhar\b|\bsambaar\b/g, "sambar"], [/\bbiriyani\b|\bbriyani\b|\bbiriani\b/g, "biryani"],
+    [/\bpuris?\b|\bpooris\b/g, "poori"], [/\bpulav\b|\bpulao\b/g, "pulao"], [/\bpakoda\b|\bpakoras\b/g, "pakora"],
+    [/\bkichdi\b|\bkichadi\b|\bkhichadi\b/g, "khichdi"], [/\bupmaa\b/g, "upma"], [/\bvadai\b/g, "vada"],
+    [/\bchapathi\b|\bchapatti\b/g, "chapati"], [/\brasam\b/g, "rasam"]
+  ];
+
+  function norm(s) {
+    var x = " " + String(s).toLowerCase().replace(/[\u2018\u2019`]/g, "'")
+      .replace(/[^a-z0-9'\s,.;!?\-\/]/g, " ").replace(/\s+/g, " ") + " ";
+    SPELLINGS.forEach(function (r) { x = x.replace(r[0], r[1]); });
+    return x;
+  }
+
+  function findKeys(text) {
+    var rest = text, found = [];
+    phrases.forEach(function (p) {
+      rest = rest.replace(p.re, function (m, before) {
+        if (found.indexOf(p.key) < 0) found.push(p.key);
+        return before + " ";
+      });
+    });
+    found.slice().forEach(function (k) {
+      (DATA.implies[k] || []).forEach(function (x) { if (found.indexOf(x) < 0) found.push(x); });
+    });
+    return { keys: found, rest: rest };
+  }
+
+  function label(key) { return DATA.labels[key] || key.replace(/_/g, " "); }
+
+  // ---------- dish names ----------
+  var GENERIC = /^(curry|rice|masala|fry|with|style|vegetable|vegetables|mixed|dal|roast|sabzi|veg|spiced|north|indian|and|the)$/;
+  var dishNames = DATA.dishes.map(function (d) {
+    var names = [];
+    var main = d.n.replace(/\s*\(.*?\)\s*/g, " ").replace(/\s+/g, " ").trim().toLowerCase();
+    names.push(main);
+    var par = /\(([^)]+)\)/.exec(d.n);
+    if (par) names.push(par[1].toLowerCase());
+    var tokens = d.n.toLowerCase().replace(/[()\-]/g, " ").split(/\s+/).filter(function (t) {
+      return t.length >= 4 && !GENERIC.test(t);
+    });
+    return { d: d, names: names, tokens: tokens };
+  });
+
+  function matchDishes(rawText, blankedText) {
+    var best = [], bestLen = 0;
+    dishNames.forEach(function (e) {
+      e.names.forEach(function (nm) {
+        var text = nm.indexOf(" ") >= 0 ? rawText : blankedText;
+        var re = new RegExp("(^|[^a-z])" + esc(nm) + "(?=[^a-z]|$)");
+        if (re.test(text)) {
+          if (nm.length > bestLen) { best = [e.d]; bestLen = nm.length; }
+          else if (nm.length === bestLen && best.indexOf(e.d) < 0) best.push(e.d);
+        }
+      });
+    });
+    return best;
+  }
+
+  function tokenDishes(blankedText) {
+    var hits = [];
+    dishNames.forEach(function (e) {
+      var ok = e.tokens.some(function (t) {
+        return new RegExp("(^|[^a-z])" + esc(t) + "(?=[^a-z]|$)").test(blankedText);
+      });
+      if (ok) hits.push(e.d);
+    });
+    return hits;
+  }
+
+  // ---------- reading a message ----------
+  var NEG = /\b(no|without|don't have|dont have|do not have|not have|out of|ran out of|run out of|finished|none|isn't|allergic|avoid)\b/;
+
+  var AVOID = /\b(without|avoid|allergic|don't like|dont like|hate|dislike|free of|-free)\b/;
+
+  function parse(raw) {
+    var text = norm(raw);
+    var out = { add: [], remove: [], avoid: [], maxMin: null, diet: null, party: false, meal: null,
+      area: null, people: null, reset: false, more: false, surprise: false, greet: false,
+      thanks: false, help: false, clearTime: false, raw: text };
+
+    if (/\b(start over|start again|reset|clear all|new search|begin again)\b/.test(text)) out.reset = true;
+    if (/\b(show more|more|another|next|something else|different|other options|else)\b/.test(text)) out.more = true;
+    if (/\b(surprise|random|you choose|you decide|any dish|anything)\b/.test(text)) out.surprise = true;
+    if (/^\s*(help|what can you do|how does this work|how do i use( this)?)[\s?!.]*$/.test(text)) out.help = true;
+    if (/^\s*(hi|hello|hey|hai|vanakkam|namaste|good (morning|afternoon|evening))\b[\s!.,]*$/.test(text)) out.greet = true;
+    if (/\b(thanks|thank you|nandri|thx)\b/.test(text)) out.thanks = true;
+    if (/\b(any time|no time limit|remove (the )?(time|limit)|take your time|no rush)\b/.test(text)) out.clearTime = true;
+
+    // time
+    var m;
+    if ((m = /(\d+)\s*(?:(?:-|to)\s*(\d+))?\s*(?:min|mins|minute|minutes)\b/.exec(text))) out.maxMin = parseInt(m[2] || m[1], 10);
+    else if (/\b(half an hour|half hour|30 mins?)\b/.test(text)) out.maxMin = 30;
+    else if (/\b(an hour|1 hour|one hour|60 mins?)\b/.test(text)) out.maxMin = 60;
+    else if (/\b(quick|quickly|fast|hurry|asap|urgent|in a rush|very hungry|so hungry|hungry)\b/.test(text)) out.maxMin = 20;
+    if (out.maxMin !== null && out.maxMin < 10) out.maxMin = 10;
+
+    // diet
+    if (/\b(no meat|without meat|meatless|pure veg|vegetarian)\b/.test(text) || (/\bveg\b/.test(text) && !/non[\s-]?veg/.test(text))) out.diet = "veg";
+    else if (/non[\s-]?veg|\bmeat\b/.test(text)) out.diet = "nonveg";
+
+    // party, meal, area
+    if (/\b(party|guests|crowd|get[\s-]?together|function|potluck|big batch|many people)\b/.test(text)) out.party = true;
+    if (/\b(dinner|lunch|supper|main meal|main course)\b/.test(text)) out.meal = "main";
+    if (/\b(breakfast|tiffin|morning)\b/.test(text)) out.meal = "breakfast";
+    else if (/\b(snack|snacks|evening|tea time|teatime|starter)\b/.test(text)) out.meal = "snack";
+    if (/\b(tamil|tamil nadu|chennai|madurai|chettinad)\b/.test(text)) out.area = "tn";
+    else if (/\b(south indian|south india|kerala|karnataka|andhra)\b/.test(text)) out.area = "South India";
+    else if (/\b(north indian|north india|punjabi|delhi)\b/.test(text)) out.area = "North India";
+    else if (/\b(gujarati|maharashtrian|west indian|gujarat|maharashtra)\b/.test(text)) out.area = "West India";
+    else if (/\b(bengali|bengal|odia|odisha|east indian)\b/.test(text)) out.area = "East India";
+
+    // people
+    if ((m = /\bfor\s+(\d+)\s*(?:people|persons|of us|members|guests|adults|pax)\b/.exec(text)) || (m = /\bfor\s+(\d+)\s*(?=[,.;!?]|\s*$)/.exec(text))) out.people = parseInt(m[1], 10);
+    else if (/\b(just me|only me|for me|for one|single|alone|bachelor)\b/.test(text)) out.people = 1;
+    else if (/\b(two of us|for two|couple)\b/.test(text)) out.people = 2;
+    else if (/\b(family)\b/.test(text)) out.people = 4;
+    if (out.people && out.people >= 8) out.party = true;
+
+    // ingredients, with "no onion" style removals
+    var segments = text.split(/[,.;!?]| but /);
+    var blanked = text;
+    segments.forEach(function (seg) {
+      if (!seg.trim()) return;
+      var f = findKeys(" " + seg + " ");
+      var negated = NEG.test(seg);
+      var avoiding = AVOID.test(seg);
+      f.keys.forEach(function (k) {
+        if (negated && avoiding) { if (out.avoid.indexOf(k) < 0) out.avoid.push(k); }
+        else if (negated) { if (out.remove.indexOf(k) < 0) out.remove.push(k); }
+        else if (out.add.indexOf(k) < 0) out.add.push(k);
+      });
+    });
+    blanked = findKeys(text).rest;
+    out.blanked = blanked;
+    out.topic = !!(out.meal || out.area || out.party || out.surprise);
+    out.cumulative = /^\s*(and|also|plus|add|with|\+)\b|\b(also|as well|plus|too|in addition)\b/.test(text);
+    return out;
+  }
+
+  // ---------- state ----------
+  function freshState() {
+    return { have: [], avoid: [], maxMin: null, diet: null, party: false, meal: null,
+      area: null, people: null, order: [], cursor: 0 };
+  }
+  var state = freshState();
+
+  function realIngredients() {
+    return state.have.filter(function (k) { return !STAPLES[k]; });
+  }
+
+  function areaOk(d) {
+    if (!state.area) return true;
+    if (state.area === "tn") return d.r === "Tamil Nadu";
+    return d.g === state.area;
+  }
+
+  function recommend() {
+    var have = state.have, real = realIngredients();
+    var list = [];
+    DATA.dishes.forEach(function (d) {
+      if (state.maxMin && d.t > state.maxMin) return;
+      if (state.diet === "veg" && !d.v) return;
+      if (state.diet === "nonveg" && d.v) return;
+      if (state.party && !d.p) return;
+      if (state.meal === "main") { if (d.meal.indexOf("side") >= 0 || d.meal.indexOf("snack") >= 0 || d.meal.indexOf("morning") >= 0) return; }
+      else if (state.meal && d.meal.indexOf(state.meal) < 0) return;
+      if (!areaOk(d)) return;
+      for (var i = 0; i < state.avoid.length; i++) {
+        if (d.m.indexOf(state.avoid[i]) >= 0) return;
+      }
+      var matched = d.m.filter(function (k) { return have.indexOf(k) >= 0; });
+      var missing = d.m.filter(function (k) { return have.indexOf(k) < 0; });
+      var cover = real.filter(function (k) { return d.m.indexOf(k) >= 0 || d.x.indexOf(k) >= 0; }).length;
+      list.push({ d: d, matched: matched, missing: missing, cover: cover });
+    });
+
+    if (real.length) {
+      var byScore = function (a, b) {
+        return (b.cover - a.cover) || (b.matched.length - a.matched.length) || (a.d.t - b.d.t) || a.d.n.localeCompare(b.d.n);
+      };
+      var ready = list.filter(function (x) { return x.missing.length === 0; }).sort(byScore);
+      var almost = list.filter(function (x) { return x.missing.length === 1 && x.matched.length >= 1; }).sort(byScore);
+      var close = list.filter(function (x) { return x.missing.length === 2 && x.matched.length >= 1; }).sort(byScore);
+      return ready.concat(almost, close);
+    }
+    // no ingredients yet: quicker dishes first, shuffled within the same time
+    var side = function (x) { return x.d.meal.indexOf("side") >= 0 ? 1000 : 0; };
+    return shuffle(list).sort(function (a, b) { return (a.d.t + side(a)) - (b.d.t + side(b)); });
+  }
+
+  // If nothing matches, drop the time limit, then party/meal, and say so.
+  function recommendRelaxed() {
+    var notes = [];
+    var list = recommend();
+    if (!list.length && state.maxMin) {
+      var keep = state.maxMin;
+      state.maxMin = null;
+      list = recommend();
+      if (list.length) notes.push("Nothing under " + keep + " minutes matched, so I ignored the time limit.");
+      else state.maxMin = keep;
+    }
+    if (!list.length && state.party) {
+      state.party = false;
+      list = recommend();
+      if (list.length) notes.push("No party dishes matched, so here are other ideas.");
+      else state.party = true;
+    }
+    if (!list.length && state.meal) {
+      var m = state.meal;
+      state.meal = null;
+      list = recommend();
+      if (list.length) notes.push("No " + m + " dishes matched, so here are other ideas.");
+      else state.meal = m;
+    }
+    return { list: list, notes: notes };
+  }
+
+  function shuffle(a) {
+    for (var i = a.length - 1; i > 0; i--) {
+      var j = Math.floor(Math.random() * (i + 1));
+      var t = a[i]; a[i] = a[j]; a[j] = t;
+    }
+    return a;
+  }
+
+  // ---------- drawing ----------
+  function el(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  }
+
+  function scrollDown() { log.scrollTop = log.scrollHeight; }
+
+  function userSay(text) {
+    var row = el("div", "ask-row ask-user");
+    row.appendChild(el("div", "ask-bubble", text));
+    log.appendChild(row);
+    scrollDown();
+  }
+
+  function botRow() {
+    var row = el("div", "ask-row ask-bot");
+    row.appendChild(el("span", "ask-avatar", "\u0b87"));
+    var bubble = el("div", "ask-bubble");
+    row.appendChild(bubble);
+    return { row: row, bubble: bubble };
+  }
+
+  function botSay(build, then) {
+    var typing = botRow();
+    typing.bubble.classList.add("ask-typing");
+    typing.bubble.setAttribute("aria-label", "Enna is typing");
+    typing.bubble.innerHTML = "<i></i><i></i><i></i>";
+    log.appendChild(typing.row);
+    scrollDown();
+    setTimeout(function () {
+      var r = botRow();
+      typing.row.replaceWith(r.row);
+      build(r.bubble);
+      scrollDown();
+      if (then) then();
+    }, 450);
+  }
+
+  function para(bubble, text, cls) {
+    var p = el("p", cls || "", text);
+    bubble.appendChild(p);
+    return p;
+  }
+
+  function dishCard(entry, mode) {
+    var d = entry.d;
+    var a = el("a", "ask-card");
+    a.href = "/recipes/" + d.s + ".html";
+
+    var img = document.createElement("img");
+    img.src = "/images/thumbs/" + d.s + ".png";
+    img.alt = "";
+    img.width = 84; img.height = 63;
+    img.loading = "lazy";
+    a.appendChild(img);
+
+    var body = el("span", "ask-card-body");
+    body.appendChild(el("strong", "", d.n));
+    var meta = d.t + " min \u00b7 " + d.r + (d.p ? " \u00b7 Party-friendly" : "");
+    body.appendChild(el("span", "ask-meta", meta));
+    if (mode === "ingredients") {
+      if (entry.missing.length === 0) {
+        body.appendChild(el("span", "ask-ok", "\u2713 You have everything"));
+      } else {
+        body.appendChild(el("span", "ask-need", "Need: " + entry.missing.map(label).join(", ")));
+      }
+    } else {
+      body.appendChild(el("span", "ask-desc", d.d));
+    }
+    body.appendChild(el("span", "ask-go", "View recipe \u2192"));
+    a.appendChild(body);
+    return a;
+  }
+
+  function setChips(list) {
+    chipsBox.replaceChildren();
+    list.forEach(function (text) {
+      var b = el("button", "ask-chip", text);
+      b.type = "button";
+      b.addEventListener("click", function () { handle(text); });
+      chipsBox.appendChild(b);
+    });
+  }
+
+  var START_CHIPS = ["Tomato, onion, rice", "Quick dinner, 20 minutes", "Vegetarian dinner for two", "Something with eggs", "Party food", "Surprise me"];
+
+  function summary() {
+    var bits = [];
+    var real = realIngredients();
+    if (real.length) bits.push(real.map(label).join(", "));
+    if (state.maxMin) bits.push("under " + state.maxMin + " min");
+    if (state.diet === "veg") bits.push("vegetarian");
+    if (state.diet === "nonveg") bits.push("non-veg");
+    if (state.party) bits.push("party food");
+    if (state.meal) bits.push(state.meal === "main" ? "lunch / dinner" : state.meal);
+    if (state.area) bits.push(state.area === "tn" ? "Tamil Nadu" : state.area);
+    if (state.avoid.length) bits.push("no " + state.avoid.map(label).join(", "));
+    return bits.join(" \u00b7 ");
+  }
+
+  function peopleNote() {
+    if (state.people && state.people !== 2) {
+      return "Recipes are written for 2 people. On the recipe page you can switch the servings to " +
+        (state.people === 1 ? "suit one person" : "feed " + state.people + ".");
+    }
+    return "";
+  }
+
+  function followChips(hasMore) {
+    var c = [];
+    if (hasMore) c.push("Show more");
+    if (!state.maxMin || state.maxMin > 15) c.push(state.maxMin && state.maxMin <= 20 ? "Under 15 minutes" : "Under 20 minutes");
+    if (state.diet !== "veg") c.push("Vegetarian only");
+    c.push("Start over");
+    return c.slice(0, 4);
+  }
+
+  function showBatch(intro, opts) {
+    opts = opts || {};
+    var mode = (!opts.browse && realIngredients().length) ? "ingredients" : "browse";
+    var batch = state.order.slice(state.cursor, state.cursor + BATCH);
+    state.cursor += batch.length;
+    var hasMore = state.cursor < state.order.length;
+    botSay(function (bubble) {
+      var sum = opts.plain ? "" : summary();
+      if (intro) para(bubble, intro);
+      if (sum) para(bubble, "Using: " + sum, "ask-sum");
+      var list = el("div", "ask-cards");
+      batch.forEach(function (e) { list.appendChild(dishCard(e, mode)); });
+      bubble.appendChild(list);
+      var note = opts.plain ? "" : peopleNote();
+      if (note) para(bubble, note, "ask-sum");
+    }, function () { setChips(followChips(hasMore)); });
+  }
+
+  function say(text, chips) {
+    botSay(function (bubble) { para(bubble, text); }, function () { setChips(chips || START_CHIPS); });
+  }
+
+  // ---------- the conversation ----------
+  function applyParsed(p) {
+    var changed = false;
+    if (p.add.length) {
+      p.add.forEach(function (k) {
+        if (state.have.indexOf(k) < 0) { state.have.push(k); changed = true; }
+        var i = state.avoid.indexOf(k);
+        if (i >= 0) state.avoid.splice(i, 1);
+      });
+    }
+    if (p.remove.length) {
+      p.remove.forEach(function (k) {
+        var i = state.have.indexOf(k);
+        if (i >= 0) state.have.splice(i, 1);
+        changed = true;
+      });
+    }
+    if (p.avoid.length) {
+      p.avoid.forEach(function (k) {
+        var i = state.have.indexOf(k);
+        if (i >= 0) state.have.splice(i, 1);
+        if (state.avoid.indexOf(k) < 0 && !STAPLES[k]) state.avoid.push(k);
+        changed = true;
+      });
+    }
+    if (p.clearTime) { state.maxMin = null; changed = true; }
+    else if (p.maxMin !== null) { state.maxMin = p.maxMin; changed = true; }
+    if (p.diet) {
+      state.diet = p.diet; changed = true;
+      if (p.diet === "veg") { ["chicken", "fish", "egg"].forEach(function (k) {
+        var i = state.have.indexOf(k); if (i >= 0) state.have.splice(i, 1); }); }
+    }
+    if (p.party) { state.party = true; changed = true; }
+    if (p.meal) { state.meal = p.meal; changed = true; }
+    if (p.area) { state.area = p.area; changed = true; }
+    if (p.people) { state.people = p.people; changed = true; }
+    return changed;
+  }
+
+  function showDish(d, intro) {
+    var entry = { d: d, matched: [], missing: [] };
+    botSay(function (bubble) {
+      para(bubble, intro);
+      var list = el("div", "ask-cards");
+      list.appendChild(dishCard(entry, "browse"));
+      bubble.appendChild(list);
+    }, function () { setChips(["More like this", "Under 20 minutes", "Surprise me", "Start over"]); });
+    state = freshState();
+    state.lastDish = d;
+  }
+
+  function handle(raw) {
+    raw = String(raw || "").trim();
+    if (!raw) return;
+    userSay(raw);
+    var p = parse(raw);
+
+    if (p.reset) {
+      state = freshState();
+      return say("Fresh start! Tell me what's in your kitchen, or how long you have.");
+    }
+    if (p.greet) {
+      return say("Vanakkam! \ud83d\udc4b What's in your kitchen today? Try something like \"tomato, onion, rice, 20 minutes\".");
+    }
+    if (p.help) {
+      return say("Tell me the ingredients you have, how much time you've got, or what you fancy (vegetarian, party food, breakfast, Tamil dishes). I'll suggest dishes from this site and link the full recipe. You can say things like \"no onion\" or \"under 15 minutes\" to adjust.");
+    }
+    if (/^\s*more like this\s*$/i.test(raw) && state.lastDish) {
+      var ld = state.lastDish;
+      state = freshState();
+      state.have = ld.m.slice();
+      state.order = recommend().filter(function (e) { return e.d !== ld; });
+      state.cursor = 0;
+      if (!state.order.length) return say("I couldn't find anything close to that. Try another dish or ingredients.");
+      return showBatch("If you like " + ld.n + ", these use similar ingredients:", { plain: true, browse: true });
+    }
+
+    // a dish named directly, e.g. "how do I make sambar"
+    var named = matchDishes(p.raw, p.blanked);
+    var asksHow = /\b(how|recipe|make|cook|prepare)\b/.test(p.raw);
+    if (named.length && named.length <= 2 && (asksHow || !p.add.length || named[0].n.toLowerCase().indexOf(" ") >= 0)) {
+      if (named.length === 1) return showDish(named[0], "Here's " + named[0].n + ". It takes about " + named[0].t + " minutes:");
+    }
+    if (!p.add.length && !p.remove.length && !p.avoid.length) {
+      var toks = tokenDishes(p.blanked);
+      if (toks.length === 1) return showDish(toks[0], "I think you mean " + toks[0].n + ":");
+      if (toks.length > 1 && toks.length <= 3 && /[a-z]{4}/.test(p.blanked.replace(/\b(show|more|under|minutes?)\b/g, ""))
+          && !p.maxMin && !p.diet && !p.party && !p.meal && !p.area) {
+        state.order = toks.map(function (d) { return { d: d, matched: [], missing: [] }; });
+        state.cursor = 0;
+        return showBatch("These dishes match:", { browse: true, plain: true });
+      }
+    }
+
+    // "more" and "thanks" keep the current search
+    if (p.more && !p.add.length && !p.remove.length && !p.avoid.length && p.maxMin === null && !p.diet && !p.topic) {
+      if (state.order.length && state.cursor < state.order.length) return showBatch("Here are a few more:");
+      if (state.order.length) return say("That's everything for those settings. Try changing the time or ingredients.", ["Start over", "Under 30 minutes"]);
+    }
+    if (p.thanks && !p.add.length && p.maxMin === null && !p.diet && !p.topic) {
+      return say("You're welcome! Happy cooking. \ud83c\udf5b Tell me if you want more ideas.", followChips(false));
+    }
+
+    // a new ingredient list or a new topic starts a fresh search (vegetarian stays on)
+    if ((p.add.length || p.topic) && !p.cumulative) {
+      state = freshState();
+    }
+    if (p.add.some(function (k) { return k === "chicken" || k === "fish" || k === "egg"; }) && p.diet !== "veg") state.diet = null;
+
+    var changed = applyParsed(p);
+
+    if (p.surprise && !p.add.length) {
+      var pool = recommendRelaxed().list;
+      if (!pool.length) return say("I couldn't find a dish with those settings. Try removing a filter.", ["Start over", "Under 30 minutes", "Vegetarian only"]);
+      state.order = [pool[Math.floor(Math.random() * pool.length)]];
+      state.cursor = 0;
+      return showBatch("How about this one?", { browse: true });
+    }
+
+    var hasAnything = state.have.length || state.maxMin || state.diet || state.party || state.meal || state.area || state.avoid.length;
+    if (!changed || !hasAnything) {
+      return say("I didn't quite catch that. Tell me ingredients (like \"thakkali, vengayam, rice\"), how long you have, or what you fancy (\"vegetarian\", \"party food\").");
+    }
+
+    var res = recommendRelaxed();
+    state.order = res.list;
+    state.cursor = 0;
+    if (!state.order.length) {
+      return say("I couldn't find a dish with all of that. " + (summary() ? "(" + summary() + ") " : "") +
+        "Try fewer filters or another ingredient.",
+        ["Start over", "Surprise me"]);
+    }
+    var real = realIngredients().length;
+    var first = state.order[0];
+    var intro = !real ? "Here are some ideas:" :
+      (first.missing.length === 0 ? "You can cook these right now:" :
+        first.missing.length === 1 ? "You're one ingredient away from these:" :
+        "With a couple more ingredients you could make these:");
+    if (res.notes.length) intro = res.notes.join(" ") + " " + intro;
+    showBatch(intro);
+  }
+
+  // ---------- start up ----------
+  form.addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    var v = input.value;
+    input.value = "";
+    handle(v);
+    input.focus({ preventScroll: true });
+  });
+
+  var jump = document.getElementById("ask-jump");
+  if (jump) {
+    jump.hidden = false;
+    jump.addEventListener("click", function (ev) {
+      ev.preventDefault();
+      root.scrollIntoView({ behavior: "smooth", block: "start" });
+      setTimeout(function () { input.focus({ preventScroll: true }); }, 500);
+    });
+  }
+
+  root.hidden = false;
+  var first = botRow();
+  first.bubble.appendChild(el("p", "", "Vanakkam! \ud83d\udc4b I'm Enna. Tell me what's in your kitchen and how much time you have, and I'll suggest what to cook."));
+  first.bubble.appendChild(el("p", "ask-sum", "Try: \"tomato, onion, rice, 20 minutes\""));
+  log.appendChild(first.row);
+  setChips(START_CHIPS);
+})();
