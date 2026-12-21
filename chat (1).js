@@ -407,7 +407,13 @@
     a.href = "/recipes/" + d.s + ".html";
 
     var img = document.createElement("img");
-    img.src = "/images/" + d.s + ".png";
+    var tries = [".jpg", ".png", ".webp"], ti = 0;
+    img.onerror = function () {
+      ti += 1;
+      if (ti < tries.length) img.src = "/images/" + d.s + tries[ti];
+      else { img.onerror = null; img.style.visibility = "hidden"; }
+    };
+    img.src = "/images/" + d.s + tries[0];
     img.alt = "";
     img.width = 84; img.height = 63;
     img.loading = "lazy";
