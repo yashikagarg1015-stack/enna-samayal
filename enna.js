@@ -670,3 +670,14 @@
 
 /* load step cards on recipe pages */
 (function(){ if (document.querySelector(".method-list")) { var s=document.createElement("script"); s.src="/steps.js"; s.defer=true; document.head.appendChild(s); } })();
+
+/* visit counter */
+(function(){
+  var h = location.hostname;
+  if (h !== "ennasamayal.com" && h !== "www.ennasamayal.com") return;
+  var s = document.createElement("script");
+  s.type = "module";
+  s.src = "https://static.cloudflareinsights.com/beacon.min.js";
+  s.setAttribute("data-cf-beacon", '{"token": "b02abafa7fb149c49fafc8e58d025def"}');
+  document.head.appendChild(s);
+})();
