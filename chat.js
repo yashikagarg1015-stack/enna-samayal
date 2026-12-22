@@ -407,7 +407,13 @@
     a.href = "/recipes/" + d.s + ".html";
 
     var img = document.createElement("img");
-    img.src = "/images/" + d.s + ".png";
+    var tries = ["/images/thumbs/" + d.s + ".png", "/images/" + d.s + ".png", "/images/" + d.s + ".jpg", "/images/" + d.s + ".webp"], ti = 0;
+    img.onerror = function () {
+      ti += 1;
+      if (ti < tries.length) img.src = tries[ti];
+      else { img.onerror = null; img.style.visibility = "hidden"; }
+    };
+    img.src = tries[0];
     img.alt = "";
     img.width = 84; img.height = 63;
     img.loading = "lazy";
@@ -428,7 +434,147 @@
     }
     body.appendChild(el("span", "ask-go", "View recipe \u2192"));
     a.appendChild(body);
-    return a;
+    var wrap = el("div", "ask-card-wrap");
+    wrap.appendChild(a);
+    var cb = el("button", "ask-cook-btn", "\ud83d\udc69\u200d\ud83c\udf73 Cook along with Enna");
+    cb.type = "button";
+    cb.addEventListener("click", function () { startCook(d); });
+    wrap.appendChild(cb);
+    return wrap;
+  }
+
+  // ---------- cook along ----------
+  var ICONS = [
+    [/\b(soak|rinse|wash)\b/i, "\ud83d\udca7"], [/\b(chop|slice|dice|cut|peel|grate|crush|mince)\b/i, "\ud83d\udd2a"],
+    [/\b(grind|blend|puree|paste)\b/i, "\ud83e\udd63"], [/\b(knead|dough|batter|whisk|mix|combine)\b/i, "\ud83e\udd44"],
+    [/\b(pressure|whistle|boil|simmer|stew)\b/i, "\ud83c\udf72"], [/\b(steam)\b/i, "\u2668\ufe0f"],
+    [/\b(temper|pop mustard|splutter|curry leaves)\b/i, "\ud83c\udf36\ufe0f"],
+    [/\b(fry|saut\u00e9|saute|heat (the )?(oil|ghee)|roast|brown)\b/i, "\ud83c\udf73"],
+    [/\b(rest|ferment|cool|chill|leave)\b/i, "\u23f3"], [/\b(serve|garnish)\b/i, "\ud83c\udf7d\ufe0f"]
+  ];
+  function iconFor(t) { for (var i = 0; i < ICONS.length; i++) if (ICONS[i][0].test(t)) return ICONS[i][1]; return "\ud83d\udc69\u200d\ud83c\udf73"; }
+  function minutesIn(t) {
+    var m = /(\d+)(?:\s*[\u2013\-]\s*(\d+))?\s*(minutes?|mins?|hours?|hrs?)\b/i.exec(t);
+    if (!m) return 0;
+    var n = parseInt(m[2] || m[1], 10);
+    if (/^h/i.test(m[3])) n *= 60;
+    return n > 0 && n <= 240 ? n : 0;
+  }
+  var audioCtx;
+  function beep() {
+    try {
+      audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+      [0, 0.35, 0.7].forEach(function (dl) {
+        var o = audioCtx.createOscillator(), g = audioCtx.createGain();
+        o.frequency.value = 880; o.connect(g); g.connect(audioCtx.destination);
+        g.gain.setValueAtTime(0.2, audioCtx.currentTime + dl);
+        g.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + dl + 0.25);
+        o.start(audioCtx.currentTime + dl); o.stop(audioCtx.currentTime + dl + 0.3);
+      });
+    } catch (e) {}
+    try { if (navigator.vibrate) navigator.vibrate([200, 100, 200]); } catch (e) {}
+  }
+  function timerBtn(mins) {
+    var b = el("button", "ask-timer", "\u23f2 Start " + mins + " min timer");
+    b.type = "button";
+    var left = 0, tick = null;
+    var fmt = function (s) { var m = Math.floor(s / 60), r = s % 60; return m + ":" + (r < 10 ? "0" : "") + r; };
+    var stop = function (label) { clearInterval(tick); tick = null; b.classList.remove("running"); b.textContent = label; };
+    b.addEventListener("click", function () {
+      if (tick) { stop("\u23f2 Start " + mins + " min timer"); return; }
+      left = mins * 60; b.classList.remove("done"); b.classList.add("running");
+      b.textContent = "\u23f1 " + fmt(left) + " (tap to stop)";
+      tick = setInterval(function () {
+        left -= 1;
+        if (left <= 0) { stop("\u2705 Time's up! Tap to restart"); b.classList.add("done"); beep(); }
+        else b.textContent = "\u23f1 " + fmt(left) + " (tap to stop)";
+      }, 1000);
+    });
+    return b;
+  }
+
+  var recipeCache = {};
+  function loadRecipe(d) {
+    if (recipeCache[d.s]) return Promise.resolve(recipeCache[d.s]);
+    return fetch("/recipes/" + d.s + ".html").then(function (r) {
+      if (!r.ok) throw new Error("load");
+      return r.text();
+    }).then(function (html) {
+      var doc = new DOMParser().parseFromString(html, "text/html");
+      var steps = Array.prototype.map.call(doc.querySelectorAll(".method-list li"), function (li) { return li.textContent.trim(); });
+      var ings = Array.prototype.map.call(doc.querySelectorAll(".ingredients-list li"), function (li) { return li.textContent.trim(); });
+      if (!steps.length) throw new Error("none");
+      return (recipeCache[d.s] = { steps: steps, ings: ings });
+    });
+  }
+
+  function cookChips(i, n) {
+    if (i < 0) return ["I'm ready", "Stop"];
+    if (i >= n - 1) return ["Another idea", "More like this", "Start over"];
+    var c = ["Next step", "Repeat"];
+    if (i > 0) c.push("Go back");
+    c.push("Stop");
+    return c;
+  }
+
+  function startCook(d) {
+    openChat();
+    userSay("Cook along: " + d.n);
+    loadRecipe(d).then(function (rec) {
+      state = freshState();
+      state.lastDish = d;
+      state.cook = { d: d, steps: rec.steps, ings: rec.ings, i: -1 };
+      botSay(function (bubble) {
+        para(bubble, "Let's cook " + d.n + " together! \ud83d\udc69\u200d\ud83c\udf73 It takes about " + d.t + " minutes and has " + rec.steps.length + " steps.");
+        if (rec.ings.length) {
+          para(bubble, "Get these ready first (quantities are for 2 people):", "ask-steplabel");
+          var ul = el("ul", "ask-ing");
+          rec.ings.forEach(function (x) { ul.appendChild(el("li", "", x)); });
+          bubble.appendChild(ul);
+        }
+        para(bubble, "Cooking for more people? The recipe page can scale the amounts. Tell me when you're ready.", "ask-sum");
+      }, function () { setChips(cookChips(-1, rec.steps.length)); });
+    }).catch(function () {
+      say("Sorry, I couldn't load the steps just now. You can open the full recipe here: " + location.origin + "/recipes/" + d.s + ".html", ["Start over"]);
+    });
+  }
+
+  function cookStep(k) {
+    var c = state.cook;
+    c.i = k;
+    var n = c.steps.length, text = c.steps[k];
+    botSay(function (bubble) {
+      para(bubble, iconFor(text) + " Step " + (k + 1) + " of " + n, "ask-steplabel");
+      para(bubble, text, "ask-steptext");
+      var m = minutesIn(text);
+      if (m) bubble.appendChild(timerBtn(m));
+      if (k === n - 1) {
+        para(bubble, "That's the last step. Enjoy your " + c.d.n + "! \ud83c\udf7d\ufe0f", "");
+        var link = el("a", "ask-go", "View the full recipe \u2192");
+        link.href = "/recipes/" + c.d.s + ".html";
+        bubble.appendChild(link);
+      }
+    }, function () {
+      setChips(cookChips(k, n));
+      if (k === n - 1) state.cook = null;
+    });
+  }
+
+  function cookCommand(raw) {
+    var c = state.cook;
+    var s = raw.toLowerCase().replace(/[!.?]+$/g, "").trim();
+    if (/^(stop|quit|exit|cancel|end|finish)\b/.test(s)) {
+      state.cook = null;
+      say("No problem, we've stopped. Want another idea?", ["Another idea", "Start over"]);
+      return true;
+    }
+    if (/^(back|previous|go back|last step)\b/.test(s)) { cookStep(Math.max(0, c.i - 1)); return true; }
+    if (/^(repeat|again|say that again|what)\b/.test(s)) { cookStep(Math.max(0, c.i)); return true; }
+    if (/^(next|next step|ready|i'?m ready|im ready|done|ok|okay|yes|yep|y|continue|go on|go|start|sure|finished)\b/.test(s)) {
+      cookStep(Math.min(c.steps.length - 1, c.i + 1)); return true;
+    }
+    state.cook = null;   // anything else: leave cook along and carry on normally
+    return false;
   }
 
   function setChips(list) {
@@ -560,7 +706,7 @@
       var list = el("div", "ask-cards");
       list.appendChild(dishCard(entry, "browse"));
       bubble.appendChild(list);
-    }, function () { setChips(["More like this", "Under 20 minutes", "Surprise me", "Start over"]); });
+    }, function () { setChips(["Cook along", "More like this", "Under 20 minutes", "Start over"]); });
     state = freshState();
     state.lastDish = d;
   }
@@ -570,6 +716,12 @@
     if (!raw) return;
     openChat();
     userSay(raw);
+    if (state.cook && cookCommand(raw)) return;
+    if (/^\s*(cook along|cook this|cook it|start cooking|let'?s cook( this)?|guide me)\s*$/i.test(raw) && state.lastDish) {
+      var cd = state.lastDish;
+      log.removeChild(log.lastChild);   // startCook shows its own "Cook along" line
+      return startCook(cd);
+    }
     var p = parse(raw);
     var wasPending = state.pending;
     state.pending = null;
