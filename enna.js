@@ -681,3 +681,22 @@
   s.setAttribute("data-cf-beacon", '{"token": "b02abafa7fb149c49fafc8e58d025def"}');
   document.head.appendChild(s);
 })();
+
+/* watch video button */
+(function(){
+  var row = document.querySelector(".recipe-card .action-row");
+  if (!row) return;
+  var EMBEDDED = {"tomato-rice": "https://www.youtube.com/shorts/I4ag5AzYqEM"};
+  var slug = (location.pathname.split("/").pop() || "").replace(/\.html$/, "");
+  fetch("/videos.json", { cache: "no-cache" }).then(function (r) { return r.ok ? r.json() : {}; })
+    .catch(function () { return {}; })
+    .then(function (m) {
+      var url = (m && m[slug]) || EMBEDDED[slug];
+      if (!url || !/^https:\/\//.test(url)) return;
+      var a = document.createElement("a");
+      a.className = "video-button";
+      a.href = url; a.target = "_blank"; a.rel = "noopener";
+      a.textContent = "\u25b6 Watch the video";
+      row.insertBefore(a, row.firstChild);
+    });
+})();
